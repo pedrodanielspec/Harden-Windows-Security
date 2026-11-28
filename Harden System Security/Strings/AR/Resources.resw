@@ -2324,6 +2324,12 @@
 <data name="FailedToApplyAuditPolicyToSystemError" xml:space="preserve">
   <value>فشل في تطبيق سياسة المراجعة على النظام. خطأ Win32: {0}</value>
 </data>
+<data name="FailedToApplyAuditPolicyAndPreviousRestoredError" xml:space="preserve">
+  <value>Failed to apply the audit policy: {0} The previous audit settings were restored.</value>
+</data>
+<data name="FailedToApplyAuditPolicyAndPreviousNotRestoredError" xml:space="preserve">
+  <value>Failed to apply the audit policy: {0} The previous audit settings could not be restored. Auditing stays disabled for {1} subcategory/subcategories in this request. Apply the audit policy again.</value>
+</data>
 <data name="CsvLineExpectedColumnsError" xml:space="preserve">
   <value>السطر {0}: متوقع 7 أعمدة على الأقل، تم الحصول على {1}</value>
 </data>

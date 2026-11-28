@@ -2324,6 +2324,12 @@
 <data name="FailedToApplyAuditPolicyToSystemError" xml:space="preserve">
   <value>Nie udało się zastosować zasad audytu do systemu. Błąd Win32: {0}</value>
 </data>
+<data name="FailedToApplyAuditPolicyAndPreviousRestoredError" xml:space="preserve">
+  <value>Failed to apply the audit policy: {0} The previous audit settings were restored.</value>
+</data>
+<data name="FailedToApplyAuditPolicyAndPreviousNotRestoredError" xml:space="preserve">
+  <value>Failed to apply the audit policy: {0} The previous audit settings could not be restored. Auditing stays disabled for {1} subcategory/subcategories in this request. Apply the audit policy again.</value>
+</data>
 <data name="CsvLineExpectedColumnsError" xml:space="preserve">
   <value>Wiersz {0}: Oczekiwano co najmniej 7 kolumn, otrzymano {1}</value>
 </data>
