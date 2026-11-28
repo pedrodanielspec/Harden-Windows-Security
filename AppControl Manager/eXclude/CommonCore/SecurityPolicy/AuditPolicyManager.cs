@@ -653,18 +653,122 @@ internal static class AuditPolicyManager
 			}
 		}
 
-		// Clone and set all to POLICY_AUDIT_EVENT_NONE sentinel (0x4)
-		AUDIT_POLICY_INFORMATION[] clearPhase = (AUDIT_POLICY_INFORMATION[])auditPolicies.Clone();
-		for (int i = 0; i < clearPhase.Length; i++)
+		Guid[] subcategoryGuids = new Guid[auditPolicies.Length];
+		for (int i = 0; i < auditPolicies.Length; i++)
 		{
-			clearPhase[i].AuditingInformation = (uint)AuditBitFlags.POLICY_AUDIT_EVENT_NONE;
+			subcategoryGuids[i] = auditPolicies[i].AuditSubCategoryGuid;
 		}
 
-		// Apply clear phase with sentinel values
-		ApplyPoliciesRaw(clearPhase);
+		// Read the values the subcategories hold now, before anything is written. The clear phase below turns
+		// auditing off for its subcategories, and this read puts their previous values back if the final write fails.
+		Dictionary<Guid, uint> previousValues = GetSpecificAuditPolicies(subcategoryGuids);
 
-		// Apply desired final settings
-		ApplyPoliciesRaw(auditPolicies);
+		// Only a subcategory that must lose an audit flag needs the clear phase.
+		List<AUDIT_POLICY_INFORMATION> clearPhase = [];
+
+		for (int i = 0; i < auditPolicies.Length; i++)
+		{
+			uint requestedValue = auditPolicies[i].AuditingInformation;
+
+			// POLICY_AUDIT_EVENT_NONE (0x4) clears every flag on its own.
+			if (requestedValue == (uint)AuditBitFlags.POLICY_AUDIT_EVENT_NONE)
+			{
+				continue;
+			}
+
+			if ((ToAuditFlags(previousValues[auditPolicies[i].AuditSubCategoryGuid]) & ~ToAuditFlags(requestedValue)) != 0)
+			{
+				clearPhase.Add(new AUDIT_POLICY_INFORMATION
+				{
+					AuditSubCategoryGuid = auditPolicies[i].AuditSubCategoryGuid,
+					AuditingInformation = (uint)AuditBitFlags.POLICY_AUDIT_EVENT_NONE,
+					AuditCategoryGuid = auditPolicies[i].AuditCategoryGuid
+				});
+			}
+		}
+
+		if (clearPhase.Count == 0)
+		{
+			ApplyPoliciesRaw(auditPolicies);
+			return;
+		}
+
+		try
+		{
+			// Apply clear phase with sentinel values. A failed call can leave the entries it already handled at 0x4,
+			// so this phase gets the same restore as the final one.
+			ApplyPoliciesRaw(clearPhase.ToArray());
+		}
+		catch (InvalidOperationException clearError)
+		{
+			throw BuildApplyError(clearError, clearPhase.Count, TryRestorePolicies(clearPhase, previousValues));
+		}
+
+		try
+		{
+			// Apply desired final settings
+			ApplyPoliciesRaw(auditPolicies);
+		}
+		catch (InvalidOperationException applyError)
+		{
+			// The clear phase already turned auditing off for these subcategories. Put their previous values back
+			// so a failed apply does not leave the system auditing less than it did before the call.
+			throw BuildApplyError(applyError, clearPhase.Count, TryRestorePolicies(clearPhase, previousValues));
+		}
+	}
+
+	/// <summary>
+	/// Builds the error of a failed apply, naming whether the previous settings are back.
+	/// </summary>
+	private static InvalidOperationException BuildApplyError(InvalidOperationException applyError, int clearedCount, bool restored)
+	{
+		return new InvalidOperationException(
+			string.Format(
+				Atlas.GetStr(restored ? "FailedToApplyAuditPolicyAndPreviousRestoredError" : "FailedToApplyAuditPolicyAndPreviousNotRestoredError"),
+				applyError.Message,
+				clearedCount),
+			applyError);
+	}
+
+	/// <summary>
+	/// Converts an audit setting to the success and failure flags it holds.
+	/// POLICY_AUDIT_EVENT_NONE (0x4) is a sentinel that clears every flag, so it holds none.
+	/// </summary>
+	private static uint ToAuditFlags(uint auditingInformation) => auditingInformation == (uint)AuditBitFlags.POLICY_AUDIT_EVENT_NONE ? 0 : auditingInformation;
+
+	/// <summary>
+	/// Writes the values that the cleared subcategories held before the clear phase.
+	/// </summary>
+	/// <returns>true when the system holds the previous values again</returns>
+	private static bool TryRestorePolicies(List<AUDIT_POLICY_INFORMATION> clearedPolicies, Dictionary<Guid, uint> previousValues)
+	{
+		AUDIT_POLICY_INFORMATION[] restorePolicies = new AUDIT_POLICY_INFORMATION[clearedPolicies.Count];
+
+		for (int i = 0; i < clearedPolicies.Count; i++)
+		{
+			// A subcategory reaches the clear phase only when it holds a flag the request removes,
+			// so its previous value is never 0x0, which AuditSetSystemPolicy reads as "do not change".
+			uint previousValue = previousValues[clearedPolicies[i].AuditSubCategoryGuid];
+
+			restorePolicies[i] = new AUDIT_POLICY_INFORMATION
+			{
+				AuditSubCategoryGuid = clearedPolicies[i].AuditSubCategoryGuid,
+				AuditingInformation = previousValue,
+				AuditCategoryGuid = clearedPolicies[i].AuditCategoryGuid
+			};
+		}
+
+		try
+		{
+			ApplyPoliciesRaw(restorePolicies);
+			Logger.Write($"Restored the audit policy of {restorePolicies.Length} subcategory/subcategories after a failed apply.");
+			return true;
+		}
+		catch (InvalidOperationException ex)
+		{
+			Logger.Write($"Could not restore the audit policy of {restorePolicies.Length} subcategory/subcategories after a failed apply: {ex.Message}");
+			return false;
+		}
 	}
 
 	/// <summary>
