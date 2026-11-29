@@ -2839,6 +2839,8 @@ internal static unsafe partial class NativeMethods
 
 	// "https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1000-1299-"
 	internal const int ERROR_SERVICE_ALREADY_RUNNING = 1056;
+	internal const int ERROR_SERVICE_CANNOT_ACCEPT_CTRL = 1061;
+	internal const int ERROR_SERVICE_NOT_ACTIVE = 1062;
 
 	/// <summary>
 	/// https://learn.microsoft.com/windows/win32/api/winsvc/nf-winsvc-changeserviceconfigw
