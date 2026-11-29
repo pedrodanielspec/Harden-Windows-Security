@@ -37,6 +37,13 @@ internal sealed class RecommendedService(string serviceName, string displayName,
 	internal string Description => description;
 }
 
+/// <summary>
+/// A service whose disable or stop request the Service Control Manager did not carry out.
+/// </summary>
+/// <param name="ServiceName">The service name the request named.</param>
+/// <param name="ErrorCode">The Win32 error code that the failing call returned.</param>
+internal readonly record struct ServiceOperationFailure(string ServiceName, int ErrorCode);
+
 internal sealed partial class ServiceItemViewModel : ViewModelBase
 {
 	internal ServiceItem Item { get; }
@@ -1472,12 +1479,17 @@ internal sealed partial class ServiceManagerVM : ViewModelBase
 			{
 				AreElementsEnabled = false;
 
-				await Task.Run(() =>
-				{
-					DisableAndStopServices([service.ServiceName]);
-				});
+				List<ServiceOperationFailure> failures = await Task.Run(() => DisableAndStopServices([service.ServiceName]));
 
-				MainInfoBar.WriteSuccess($"Successfully disabled and stopped {service.DisplayName}.");
+				if (failures.Count == 0)
+				{
+					MainInfoBar.WriteSuccess($"Successfully disabled and stopped {service.DisplayName}.");
+				}
+				else
+				{
+					MainInfoBar.WriteWarning($"Failed to disable and stop {service.DisplayName}. Error Code: {failures[0].ErrorCode}");
+				}
+
 				RefreshList();
 			}
 			catch (Exception ex)
@@ -1503,12 +1515,17 @@ internal sealed partial class ServiceManagerVM : ViewModelBase
 				list.Add(s.ServiceName);
 			}
 
-			await Task.Run(() =>
-			{
-				DisableAndStopServices(list);
-			});
+			List<ServiceOperationFailure> failures = await Task.Run(() => DisableAndStopServices(list));
 
-			MainInfoBar.WriteSuccess("Successfully disabled and stopped all recommended services.");
+			if (failures.Count == 0)
+			{
+				MainInfoBar.WriteSuccess("Successfully disabled and stopped all recommended services.");
+			}
+			else
+			{
+				MainInfoBar.WriteWarning(string.Join(Environment.NewLine, failures.Select(static failure => $"Failed to disable and stop {failure.ServiceName}. Error Code: {failure.ErrorCode}")));
+			}
+
 			RefreshList();
 		}
 		catch (Exception ex)
@@ -1525,48 +1542,88 @@ internal sealed partial class ServiceManagerVM : ViewModelBase
 	/// Disables and stops services.
 	/// </summary>
 	/// <param name="serviceNames">Service names to disable and stop.</param>
-	internal static void DisableAndStopServices(List<string> serviceNames)
+	/// <returns>One entry for each service that the Service Control Manager did not disable or stop, with the Win32 error code that the failing call returned.</returns>
+	internal static List<ServiceOperationFailure> DisableAndStopServices(List<string> serviceNames)
 	{
-		IntPtr scManager = NativeMethods.OpenSCManagerW(null, null, NativeMethods.SC_MANAGER_CONNECT);
-		if (scManager != IntPtr.Zero)
-		{
-			try
-			{
-				foreach (string serviceName in CollectionsMarshal.AsSpan(serviceNames))
-				{
-					IntPtr hService = NativeMethods.OpenServiceW(scManager, serviceName, NativeMethods.SERVICE_CHANGE_CONFIG | NativeMethods.SERVICE_STOP);
-					if (hService != IntPtr.Zero)
-					{
-						try
-						{
-							SERVICE_STATUS status = new();
-							_ = NativeMethods.ControlService(hService, NativeMethods.SERVICE_CONTROL_STOP, ref status);
+		List<ServiceOperationFailure> failures = [];
 
-							_ = NativeMethods.ChangeServiceConfigW(
-								hService,
-								NativeMethods.SERVICE_NO_CHANGE,
-								4, // SERVICE_DISABLED
-								NativeMethods.SERVICE_NO_CHANGE,
-								null,
-								null,
-								IntPtr.Zero,
-								IntPtr.Zero,
-								null,
-								null,
-								null);
-						}
-						finally
+		IntPtr scManager = NativeMethods.OpenSCManagerW(null, null, NativeMethods.SC_MANAGER_CONNECT);
+
+		if (scManager == IntPtr.Zero)
+		{
+			int scManagerError = Marshal.GetLastPInvokeError();
+
+			foreach (string serviceName in CollectionsMarshal.AsSpan(serviceNames))
+			{
+				failures.Add(new(serviceName, scManagerError));
+			}
+
+			return failures;
+		}
+
+		try
+		{
+			foreach (string serviceName in CollectionsMarshal.AsSpan(serviceNames))
+			{
+				IntPtr hService = NativeMethods.OpenServiceW(scManager, serviceName, NativeMethods.SERVICE_CHANGE_CONFIG | NativeMethods.SERVICE_STOP);
+
+				if (hService == IntPtr.Zero)
+				{
+					failures.Add(new(serviceName, Marshal.GetLastPInvokeError()));
+					continue;
+				}
+
+				try
+				{
+					int? errorCode = null;
+
+					SERVICE_STATUS status = new();
+
+					if (!NativeMethods.ControlService(hService, NativeMethods.SERVICE_CONTROL_STOP, ref status))
+					{
+						int stopError = Marshal.GetLastPInvokeError();
+
+						// A stopped service answers 1062 and a service that is already stopping answers 1061.
+						// Both reach the state the stop request asked for, so only any other code is a failure.
+						if (stopError != NativeMethods.ERROR_SERVICE_NOT_ACTIVE && stopError != NativeMethods.ERROR_SERVICE_CANNOT_ACCEPT_CTRL)
 						{
-							_ = NativeMethods.CloseServiceHandle(hService);
+							errorCode = stopError;
 						}
 					}
+
+					if (!NativeMethods.ChangeServiceConfigW(
+						hService,
+						NativeMethods.SERVICE_NO_CHANGE,
+						4, // SERVICE_DISABLED
+						NativeMethods.SERVICE_NO_CHANGE,
+						null,
+						null,
+						IntPtr.Zero,
+						IntPtr.Zero,
+						null,
+						null,
+						null))
+					{
+						errorCode ??= Marshal.GetLastPInvokeError();
+					}
+
+					if (errorCode is int code)
+					{
+						failures.Add(new(serviceName, code));
+					}
+				}
+				finally
+				{
+					_ = NativeMethods.CloseServiceHandle(hService);
 				}
 			}
-			finally
-			{
-				_ = NativeMethods.CloseServiceHandle(scManager);
-			}
 		}
+		finally
+		{
+			_ = NativeMethods.CloseServiceHandle(scManager);
+		}
+
+		return failures;
 	}
 }
 
